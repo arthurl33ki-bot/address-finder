@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Rider Route Planner</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<style>
+:root{--bg:#fbf8f1;--c:#fff;--t:#111;--m:#4d5656;--l:#c9c4b6;--a:#1f6b5c;--at:#fff;--w:#8a4b00;--ok:#2d6a3e;--bad:#a12626}
+[data-theme=night]{--bg:#14171a;--c:#1c2024;--t:#d4d8d0;--m:#98a19c;--l:#333a3f;--a:#6fae9f;--at:#0e1513;--w:#d9a35b;--ok:#7bbf8e;--bad:#e08a8a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:17px/1.4 -apple-system,system-ui,sans-serif;padding:10px 10px 90px;max-width:760px;margin:auto}
+button,input,textarea,a.btn{font:inherit;color:var(--t);background:var(--c);border:1.5px solid var(--l);border-radius:12px;padding:11px 14px;min-height:46px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button{cursor:pointer}.p{background:var(--a)!important;color:var(--at)!important;border-color:var(--a)!important;font-weight:700}
+textarea,input[type=text]{width:100%;display:block}textarea{min-height:130px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px}h1{font-size:1.25rem;margin:6px 0}
+.tabs{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--l);max-width:760px;margin:auto}.tabs button{flex:1}.tabs .on{background:var(--a);color:var(--at);border-color:var(--a)}
+.card{background:var(--c);border:1px solid var(--l);border-radius:16px;padding:12px;margin:10px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.m{color:var(--m);font-size:.88rem}.w{color:var(--w);font-weight:600}
+.bd{background:var(--a);color:var(--at);border-radius:50%;min-width:34px;height:34px;display:inline-flex;align-items:center;justify-content:center;font-weight:800}
+.chip{border:1px solid var(--l);border-radius:99px;padding:2px 10px;font-size:.85rem;color:var(--m)}
+.stop.done{opacity:.45;filter:grayscale(1)}.cu{border-top:1px dashed var(--l);padding:10px 0}.cu b{font-size:1.05rem}
+.big{font-size:1.15rem;min-height:54px;flex:1}.ph{font-size:1.1rem;font-weight:700;color:var(--a)}
+#map,#pm{height:62vh;border-radius:14px}iframe{width:100%;height:260px;border:0;border-radius:12px;margin-top:8px}
+#pmod{position:fixed;inset:0;background:var(--bg);z-index:999;padding:10px;overflow:auto}.num{background:var(--a);color:var(--at);border-radius:50%;width:26px;height:26px;line-height:26px;text-align:center;font-weight:800;font-size:12px;border:2px solid #fff}
+[hidden]{display:none!important}
+</style></head><body>
+<div class="top"><h1>🏍 Rider Route Planner</h1><button id="theme"></button></div>
+<div id="v"></div>
+<div class="tabs"><button data-t="plan">📋 Plan</button><button data-t="map">🗺 Map</button><button data-t="drive">▶ Drive</button></div>
+<div id="pmod" hidden></div>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])),sleep=ms=>new Promise(r=>setTimeout(r,ms)),uid=()=>Math.random().toString(36).slice(2,9);
+const HUBQ="BHB Logistics & Warehouse - Ban Hin Bee Sdn Bhd, Georgetown, Penang, Malaysia";
+let S={stops:[],hub:{lat:null,lon:null,q:HUBQ},pins:{},theme:'auto',tab:'plan',cur:0,msg:''};
+try{Object.assign(S,JSON.parse(localStorage.getItem('rider')||'{}'))}catch{}
+const save=()=>{try{localStorage.setItem('rider',JSON.stringify(S))}catch{}};
+const nrm=s=>(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+const lev=(a,b)=>{const d=[...Array(b.length+1).keys()];for(let i=1;i<=a.length;i++){let p=d[0];d[0]=i;for(let j=1;j<=b.length;j++){const t=d[j];d[j]=Math.min(d[j]+1,d[j-1]+1,p+(a[i-1]===b[j-1]?0:1));p=t}}return d[b.length]};
+const sim=(a,b)=>1-lev(a,b)/Math.max(a.length,b.length,1);
+const hav=(a,b)=>{const r=x=>x*Math.PI/180,dl=r(b.lat-a.lat),dn=r(b.lon-a.lon),x=Math.sin(dl/2)**2+Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(dn/2)**2;return 12742*Math.asin(Math.sqrt(x))};
+const dur=m=>m<60?Math.max(1,Math.round(m))+' min':Math.floor(m/60)+' h '+Math.round(m%60)+' min';
+const clock=m=>new Date(Date.now()+m*6e4).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+
+/* ---- theme ---- */
+function theme(){const t=S.theme==='auto'?(matchMedia('(prefers-color-scheme:dark)').matches?'night':'day'):S.theme;document.documentElement.dataset.theme=t;$('#theme').textContent={auto:'🌓 Auto',day:'☀ Day',night:'🌙 Night'}[S.theme]}
+$('#theme').onclick=()=>{S.theme={auto:'day',day:'night',night:'auto'}[S.theme];theme();save();if(S.tab==='map')render()};
+
+/* ---- parsing ---- */
+const PH=/(\+?60|0)\s?1\d[-\s]?\d{3,4}[-\s]?\d{3,4}/,TRK=/\b(?:SPX[A-Z]{0,2}\d{6,}|MY\d{8,}[A-Z0-9]*)\b/i;
+const BD=/\b(condominium|condo|apartments?|pangsapuri|residensi|residences?|residency|flat|rumah pangsa|menara|tower|plaza|mall|wisma|kompleks|complex|villa|mansion|court|suites|heights|square|hostel)\b/i;
+const UNIT=/\b[A-Z]{0,2}\d{0,3}[A-Z]?\s?-\s?\d{1,3}[A-Z]?\s?-\s?\d{1,3}[A-Z]?\b|\b(no|lot|unit|blok|blk)\.?\s*[A-Z]?\d[\w\/-]*/gi;
+const ADR=/\d|jalan|jln|lorong|lrg|taman|kampung|kg\b|lebuh|persiaran|bandar|desa|lot\b|blok|apartment|condo/i;
+function keyOf(a){const pc=(a.match(/\b\d{5}\b/)||[''])[0],b=a.split(',').map(x=>x.trim()).find(x=>BD.test(x)&&!/^(jalan|jln|lorong|lrg)/i.test(x));
+ if(b){const t=b.replace(UNIT,'').replace(/\s+/g,' ').trim();return{key:'B'+nrm(t)+pc,title:t.toUpperCase()}}
+ return{key:'A'+nrm(a),title:a}}
+function addParcels(text){let n=0,dup=0;
+ for(let l of text.split('\n')){l=l.trim();if(!l||/^name\b.*(phone|address)/i.test(l))continue;
+  const trk=(l.match(TRK)||[''])[0];if(trk&&S.stops.some(s=>s.parcels.some(p=>p.trk===trk))){dup++;continue}
+  const ph=(l.match(PH)||[''])[0];l=l.replace(trk,' ').replace(ph,' ');
+  let parts=l.split(/\t|\||;/).map(x=>x.trim()).filter(Boolean);if(parts.length<2)parts=l.split(',').map(x=>x.trim()).filter(Boolean);
+  let name='',addr=parts.join(', ');if(parts.length>1&&!ADR.test(parts[0])){name=parts[0];addr=parts.slice(1).join(', ')}
+  addr=addr.replace(/(,\s*)+/g,', ').replace(/^[,\s]+|[,\s]+$/g,'');if(!addr)continue;
+  const k=keyOf(addr);let s=S.stops.find(x=>x.key===k.key||(k.key[0]==='A'&&x.key[0]==='A'&&sim(x.key,k.key)>=.93));
+  if(!s){s={id:uid(),key:k.key,title:k.title,parcels:[],lat:null,lon:null};const pin=S.pins[k.key];if(pin){s.lat=pin.lat;s.lon=pin.lon;s.pinned=1}S.stops.push(s)}
+  s.parcels.push({id:uid(),name,phone:ph.replace(/[^\d+]/g,''),trk,addr,st:'todo'});n++}
+ S.msg=`Added ${n} parcel${n==1?'':'s'}${dup?` (${dup} duplicate tracking numbers skipped)`:''}. Now press “Locate & plan route”.`;save()}
+function custs(s){const g={};s.parcels.forEach(p=>{const k=(p.phone||nrm(p.name))+'|'+nrm(p.addr);(g[k]=g[k]||{p,ids:[],n:0,done:0}).ids.push(p.id);g[k].n++;if(p.st==='done')g[k].done++});return Object.values(g)}
+const left=s=>s.parcels.filter(p=>p.st!=='done').length,isDone=s=>!left(s);
+
+/* ---- geocoding / routing ---- */
+let lastG=0;
+async function nom(q){const w=1100-(Date.now()-lastG);if(w>0)await sleep(w);lastG=Date.now();
+ try{const r=await(await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=my&viewbox=100.1,5.6,100.7,5.1&q='+encodeURIComponent(q))).json();return r[0]?{lat:+r[0].lat,lon:+r[0].lon}:null}catch{return null}}
+function queries(s){const a=s.parcels[0].addr,pc=(a.match(/\b\d{5}\b/)||[''])[0],nu=a.split(',').map(x=>x.replace(UNIT,'').trim()).filter(Boolean);
+ return[[a,0],[nu.join(', '),0],[nu.slice(-3).join(', '),1],[pc?pc+' '+nu.slice(-1).join(''):'',1]].filter(x=>x[0])}
+async function parseCoord(t){t=t.trim();let m=t.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)||t.match(/[?&](?:q|ll|destination|query)=(-?\d+\.\d+),(-?\d+\.\d+)/)||t.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||t.match(/^(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)$/);return m?{lat:+m[1],lon:+m[2]}:null}
+async function hub(){const q=($('#hubq')?.value||S.hub.q||HUBQ).trim();S.hub.q=q;const c=await parseCoord(q);
+ if(c){Object.assign(S.hub,c,{approx:0});save();return true}
+ let r=await nom(q)||await nom('Ban Hin Bee Sdn Bhd, Penang'),ap=0;if(!r){r=await nom('George Town, Penang');ap=1}
+ if(!r)return false;Object.assign(S.hub,r,{approx:ap});save();return true}
+async function matrix(pts){const n=pts.length,km=[...Array(n)].map(()=>Array(n)),mn=[...Array(n)].map(()=>Array(n));
+ if(n<=90)try{const r=await(await fetch('https://router.project-osrm.org/table/v1/driving/'+pts.map(p=>p.lon+','+p.lat).join(';')+'?annotations=duration,distance')).json();
+  if(r.durations&&r.distances&&r.durations.every(x=>x.every(v=>v!=null))){return{km:r.distances.map(x=>x.map(v=>v/1000)),mn:r.durations.map(x=>x.map(v=>v/60)),drv:1}}}catch{}
+ for(let i=0;i<n;i++)for(let j=0;j<n;j++){km[i][j]=hav(pts[i],pts[j])*1.3;mn[i][j]=km[i][j]/30*60}return{km,mn,drv:0}}
+async function optimize(){
+ const act=S.stops.filter(s=>s.lat!=null&&!isDone(s)),rest=S.stops.filter(s=>!act.includes(s));
+ if(!act.length){S.msg='No stops with a location yet.';return}
+ const pts=[S.hub,...act],M=await matrix(pts),n=pts.length,tot=o=>{let s=0;for(let i=0;i<o.length-1;i++)s+=M.mn[o[i]][o[i+1]];return s};
+ let o=[0],R=new Set([...Array(n).keys()].slice(1));
+ while(R.size){const l=o[o.length-1];let b=null;for(const j of R)if(b==null||M.mn[l][j]<M.mn[l][b])b=j;o.push(b);R.delete(b)}
+ let best=tot(o),imp=1;while(imp){imp=0;for(let i=1;i<n-1;i++)for(let j=i+1;j<n;j++){const c=o.slice(0,i).concat(o.slice(i,j+1).reverse(),o.slice(j+1)),t=tot(c);if(t<best-1e-6){o=c;best=t;imp=1}}}
+ let cm=0,ck=0;const ord=[];for(let i=1;i<o.length;i++){const s=act[o[i]-1];ck+=M.km[o[i-1]][o[i]];cm+=M.mn[o[i-1]][o[i]];s.eta=cm;s.legkm=M.km[o[i-1]][o[i]];cm+=3;ord.push(s)}
+ S.stops=[...ord,...rest.filter(s=>!isDone(s)),...rest.filter(isDone)];S.cur=0;S.sum={km:ck,min:cm,drv:M.drv};S.msg=`Route ready: ${ord.length} stops, about ${ck.toFixed(1)} km, ${dur(cm)} including 3 min per stop${M.drv?'':' (straight-line estimate)'}.`;save()}
+async function plan(){
+ const set=m=>{S.msg=m;$('#msg')&&($('#msg').textContent=m)};set('Finding your hub…');if(!await hub())return set('Could not find the hub. Check internet or paste coordinates.');
+ const need=S.stops.filter(s=>s.lat==null&&!isDone(s));
+ for(let i=0;i<need.length;i++){const s=need[i];set(`Locating stop ${i+1} of ${need.length}…`);s.approx=0;
+  for(const[q,ap]of queries(s)){const r=await nom(q);if(r){Object.assign(s,r);s.approx=ap;break}}}
+ set('Optimising route…');await optimize();save();render()}
+
+/* ---- rendering ---- */
+const nav=s=>s.lat!=null?`https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}&travelmode=two-wheeler`:`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s.parcels[0].addr)}`;
+function card(s,i,full){const C=custs(s),nad=new Set(s.parcels.map(p=>nrm(p.addr))).size,np=s.parcels.length,d=isDone(s);
+ const flag=s.lat==null?`<div class="w">⚠ Location not found — tap “Fix pin”</div>`:s.approx?`<div class="w">⚠ Only the area was found, not the exact house — check with “Fix pin”</div>`:'';
+ return`<div class="card stop ${d?'done':''}"><div class="row"><span class="bd">${i+1}</span><b style="flex:1">${esc(s.title)}</b>${s.eta!=null&&!d?`<span class="chip">ETA ${clock(s.eta)}</span>`:''}</div>
+ <div class="row"><span class="chip">🏠 ${nad} address${nad>1?'es':''}</span><span class="chip">📦 ${np} parcel${np>1?'s':''}${d?'':' · '+left(s)+' left'}</span>${s.legkm!=null?`<span class="chip">+${s.legkm.toFixed(1)} km</span>`:''}</div>${flag}
+ ${C.map(c=>{const p=c.p,dn=c.done===c.n;return`<div class="cu"><div class="m">${esc(p.addr)}</div><div class="row"><b>${esc(p.name||'Customer')}</b>${c.n>1?`<span class="chip">× ${c.n} parcels</span>`:''}</div>
+ ${p.phone?`<div class="row"><a class="btn ph" href="tel:${p.phone}">📞 ${esc(p.phone)}</a><a class="btn" href="https://wa.me/${p.phone.replace(/^\+/,'').replace(/^0/,'60')}">💬</a></div>`:''}
+ ${p.trk?`<div class="m">${esc(p.trk)}</div>`:''}<button class="big ${dn?'':'p'}" data-a="tog" data-p="${c.ids.join(',')}">${dn?'✓ Delivered (tap to undo)':'Mark delivered'+(c.n>1?` (${c.n})`:'')}</button></div>`}).join('')}
+ <div class="row"><a class="btn p big" href="${nav(s)}" target="_blank">🧭 Navigate</a><button data-a="sat" data-s="${s.id}">🛰 Satellite</button><button data-a="pin" data-s="${s.id}">📍 Fix pin</button></div>
+ ${s.sat&&s.lat!=null?`<iframe loading="lazy" src="https://maps.google.com/maps?q=${s.lat},${s.lon}&t=k&z=19&output=embed"></iframe>`:''}
+ ${full?'':`<div class="row"><button data-a="here" data-s="${s.id}">▶ Drive from here</button></div>`}</div>`}
+function render(){const v=$('#v');document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===S.tab));
+ const tp=S.stops.reduce((a,s)=>a+s.parcels.length,0),dp=S.stops.reduce((a,s)=>a+s.parcels.length-left(s),0);
+ if(S.tab==='plan'){v.innerHTML=`<div class="card"><b>1. Scan a video of your parcel list</b><div class="m">Record your screen or the parcel labels (MP4 or MOV), then choose it here. The video stays on your phone.</div>
+ <input type="file" id="vf" accept="video/*,.mp4,.mov,.avi"><div class="row"><label class="m">Check a frame every <select id="iv"><option value="0.5">0.5 s</option><option value="1" selected>1 s</option><option value="2">2 s</option></select></label></div>
+ <div class="row"><button class="p big" data-a="scan">🎞 Scan video</button><button data-a="cancel" id="vcx" hidden>Cancel</button></div>
+ <div style="height:8px;background:var(--l);border-radius:9px"><div id="vbar" style="height:8px;width:0;background:var(--a);border-radius:9px"></div></div><div id="vmsg" class="m">iPhone Safari can't play AVI — convert it to MP4 first. Keep the screen on while scanning.</div>
+ <video id="vid" muted playsinline preload="auto" style="position:fixed;left:-9999px;top:0;width:2px;height:2px"></video></div>
+ <div class="card"><b>2. Check the detected parcels</b><div class="m">One parcel per line: Name, Phone, Address. Fix mistakes, delete wrong lines, or add a second line if one customer has 2 parcels. You can also paste a list here.</div>
+ <textarea id="ta" placeholder="Ali, 012-3456789, A-15-3A, Condo Tasik Bendera, Jalan X, 11900 Bayan Lepas"></textarea><div class="row"><button class="p" data-a="add">Add parcels</button><button data-a="clear">Clear all</button></div></div>
+ <div class="card"><b>3. Start hub & route</b><input type="text" id="hubq" value="${esc(S.hub.q)}"><div class="m">${S.hub.lat!=null?(S.hub.approx?'<span class="w">Approximate (George Town centre). Paste exact coordinates here for best results.</span>':'Located ✓'):'Not located yet.'}</div>
+ <div class="row"><button class="p big" data-a="plan">🧭 Locate & plan route</button></div><div id="msg" class="m">${esc(S.msg)}</div></div>
+ ${tp?`<div class="m">${S.stops.length} stops · ${tp} parcels · ${dp} delivered</div>`:''}${S.stops.map((s,i)=>card(s,i,0)).join('')}`;return}
+ if(S.tab==='map'){v.innerHTML='<div id="map"></div><div class="m">Numbers follow your route. Tap a pin for navigation. Grey = delivered.</div>';setTimeout(drawMap,0);return}
+ const s=S.stops[S.cur];if(!s){v.innerHTML='<div class="card">No stops yet. Add parcels in Plan.</div>';return}
+ v.innerHTML=`<div class="card"><div class="row"><b style="flex:1">Stop ${S.cur+1} of ${S.stops.length}</b><span class="chip">📦 ${dp}/${tp} delivered</span></div><div style="height:8px;background:var(--l);border-radius:9px"><div style="height:8px;width:${tp?dp/tp*100:0}%;background:var(--a);border-radius:9px"></div></div></div>
+ ${card(s,S.cur,1)}<div class="row"><button class="big" data-a="prev">◀ Back</button><button class="big p" data-a="next">Next stop ▶</button></div>`}
+let map;function drawMap(){if(!$('#map'))return;if(map)map.remove();map=L.map('map');
+ const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OSM'}),sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Esri'});
+ (document.documentElement.dataset.theme==='night'?osm:osm).addTo(map);L.control.layers({Street:osm,Satellite:sat}).addTo(map);
+ const b=[],mk=(p,h,t)=>{L.marker([p.lat,p.lon],{icon:L.divIcon({html:h,className:'',iconSize:[26,26],iconAnchor:[13,13]})}).addTo(map).bindPopup(t);b.push([p.lat,p.lon])};
+ if(S.hub.lat!=null)mk(S.hub,'<div class="num" style="background:#a12626">★</div>','Hub');
+ S.stops.forEach((s,i)=>{if(s.lat!=null)mk(s,`<div class="num" style="${isDone(s)?'background:#888':''}">${i+1}</div>`,`<b>${esc(s.title)}</b><br>${s.parcels.length} parcels<br><a href="${nav(s)}" target="_blank">Navigate</a>`)});
+ if(b.length)map.fitBounds(b,{padding:[30,30],maxZoom:16});else map.setView([5.4141,100.3288],12)}
+function openPin(sid){const s=S.stops.find(x=>x.id===sid),m=$('#pmod');m.hidden=false;
+ m.innerHTML=`<b>Fix pin: ${esc(s.title)}</b><div class="m">${esc(s.parcels[0].addr)}</div><div class="m">Tap the map where the house is (use Satellite). Or open Google Maps, find the place, copy the link or coordinates and paste below.</div>
+ <div id="pm"></div><div class="row"><a class="btn" target="_blank" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(s.parcels[0].addr)}">Search in Google Maps</a></div>
+ <input type="text" id="pc" placeholder="Paste Google Maps link or 5.123, 100.456"><div class="row"><button class="p big" id="psave">Save pin</button><button class="big" id="pcancel">Cancel</button></div>`;
+ const c=s.lat!=null?[s.lat,s.lon]:S.hub.lat!=null?[S.hub.lat,S.hub.lon]:[5.4141,100.3288],pm=L.map('pm').setView(c,s.lat!=null?18:14);
+ const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}),sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19});sat.addTo(pm);L.control.layers({Satellite:sat,Street:osm}).addTo(pm);
+ let pos=s.lat!=null?{lat:s.lat,lon:s.lon}:null,mk=pos?L.marker(c,{draggable:1}).addTo(pm):null;
+ const put=(la,lo)=>{pos={lat:la,lon:lo};if(mk)mk.setLatLng([la,lo]);else mk=L.marker([la,lo],{draggable:1}).addTo(pm);mk.on('dragend',()=>{const q=mk.getLatLng();pos={lat:q.lat,lon:q.lng}})};
+ if(mk)mk.on('dragend',()=>{const q=mk.getLatLng();pos={lat:q.lat,lon:q.lng}});pm.on('click',e=>put(e.latlng.lat,e.latlng.lng));
+ $('#pc').onchange=async e=>{const r=await parseCoord(e.target.value);if(r){put(r.lat,r.lon);pm.setView([r.lat,r.lon],18)}else alert('Could not read that. Short links (maps.app.goo.gl) cannot be read — open the link, then copy the full address-bar link or the coordinates.')};
+ $('#pcancel').onclick=()=>{pm.remove();m.hidden=true};
+ $('#psave').onclick=async()=>{const r=await parseCoord($('#pc').value);if(r)pos=r;if(!pos)return alert('Tap the map or paste a location first.');
+  Object.assign(s,pos,{approx:0,pinned:1});S.pins[s.key]=pos;save();pm.remove();m.hidden=true;if(S.hub.lat!=null)await optimize();render()}}
+
+/* ---- events ---- */
+document.addEventListener('click',async e=>{const t=e.target.closest('button');if(!t)return;const a=t.dataset.a,s=S.stops.find(x=>x.id===t.dataset.s);
+ if(t.dataset.t){S.tab=t.dataset.t;save();render()}
+ if(a==='scan')scanVideo();
+ if(a==='cancel')cancelScan=true;
+ if(a==='add'){const v=$('#ta').value;if(!v.trim())return;addParcels(v);render()}
+ if(a==='clear'&&confirm('Remove all stops and parcels? (Saved pins are kept.)')){S.stops=[];S.msg='';S.sum=null;save();render()}
+ if(a==='plan'){t.disabled=true;await plan();t.disabled=false}
+ if(a==='tog'){const ids=t.dataset.p.split(','),ps=S.stops.flatMap(x=>x.parcels).filter(p=>ids.includes(p.id)),all=ps.every(p=>p.st==='done');ps.forEach(p=>p.st=all?'todo':'done');save();render()}
+ if(a==='sat'){s.sat=!s.sat;render()}
+ if(a==='pin')openPin(s.id);
+ if(a==='here'){S.cur=S.stops.indexOf(s);S.tab='drive';save();render();scrollTo(0,0)}
+ if(a==='next'){const n=S.stops.length;for(let k=1;k<=n;k++){const j=(S.cur+k)%n;if(!isDone(S.stops[j])){S.cur=j;break}}save();render();scrollTo(0,0)}
+ if(a==='prev'){S.cur=Math.max(0,S.cur-1);save();render();scrollTo(0,0)}});
+
+/* ---- video scan ---- */
+let cancelScan=false;
+const evw=(el,n,ms)=>new Promise((res,rej)=>{const t=setTimeout(()=>rej(0),ms);el.addEventListener(n,()=>{clearTimeout(t);res()},{once:true});el.addEventListener('error',()=>{clearTimeout(t);rej(0)},{once:true})});
+function ocrParcels(lines){const out=[],used=new Set(),hasP=x=>PH.test(x)||TRK.test(x);
+ lines.forEach((l,i)=>{if(!hasP(l))return;const trk=(l.match(TRK)||[''])[0],ph=(l.match(PH)||[''])[0];
+  const rest=l.replace(trk,' ').replace(ph,' ').replace(/[|:]/g,' ').replace(/\s+/g,' ').trim();let name='',addr=[];used.add(i);const pre=lines[i-1];
+  if(rest&&!ADR.test(rest)&&rest.split(' ').length<=6)name=rest;else if(rest)addr.push(rest);
+  if(!name&&pre&&!used.has(i-1)&&!hasP(pre)&&!ADR.test(pre)&&/^[A-Za-z .'@\/-]{3,40}$/.test(pre)){name=pre;used.add(i-1)}
+  for(let j=i+1;j<Math.min(lines.length,i+5);j++){const x=lines[j];if(hasP(x)||used.has(j))break;if(ADR.test(x)||(/^[A-Za-z ]{3,25}$/.test(x)&&addr.length)){addr.push(x);used.add(j)}else if(addr.length)break}
+  if(addr.length)out.push({name,phone:ph.replace(/[^\d+]/g,''),trk,addr:addr.join(', ')})});
+ let cur=[];const fl=()=>{if(cur.length){const a=cur.join(', ');if(/jalan|jln|lorong|lrg|taman|tmn|kampung|kg\b|lebuh|persiaran/i.test(a))out.push({name:'',phone:'',trk:'',addr:a});cur=[]}};
+ lines.forEach((l,i)=>{if(used.has(i)||!ADR.test(l)){fl();return}cur.push(l)});fl();return out}
+function mergeP(list,p){const k=nrm(p.addr),m=list.find(q=>(p.trk&&q.trk===p.trk)||((!p.phone||!q.phone||p.phone===q.phone)&&sim(nrm(q.addr),k)>=.85&&(!p.name||!q.name||sim(nrm(q.name),nrm(p.name))>=.7)));
+ if(!m){list.push(p);return}if(p.addr.length>m.addr.length)m.addr=p.addr;if(!m.name)m.name=p.name;if(!m.phone)m.phone=p.phone;if(!m.trk)m.trk=p.trk}
+async function scanVideo(){const f=$('#vf')?.files[0],say=(m,pct)=>{$('#vmsg').textContent=m;if(pct!=null)$('#vbar').style.width=pct+'%'};
+ if(!f)return say('Please choose a video first.');cancelScan=false;$('#vcx').hidden=false;let wl=null,w=null;try{wl=await navigator.wakeLock?.request('screen')}catch{}
+ const end=()=>{$('#vcx')&&($('#vcx').hidden=true);wl?.release?.()};
+ try{say('Uploading video…',2);const v=$('#vid');v.src=URL.createObjectURL(f);v.load();
+  const ready=new Promise((res,rej)=>{const t=setTimeout(()=>rej(0),30000);['loadedmetadata','loadeddata','canplay'].forEach(n=>v.addEventListener(n,()=>{clearTimeout(t);res()},{once:true}));v.addEventListener('error',()=>{clearTimeout(t);rej(0)},{once:true})});
+  try{await ready;try{await v.play();v.pause()}catch{}if(!v.videoWidth)throw 0}catch{end();return say(`Couldn't read this video${v.error?' (browser error '+v.error.code+')':' (it did not load in time)'}. Open this page in Safari (not inside another app), and try again. If it still fails, export the video as MP4 / Most Compatible, or try a shorter clip.`)}
+  const iv=+$('#iv').value,times=[];for(let t=.1;t<v.duration;t+=iv)times.push(t);
+  say('Loading text reader (first time needs internet, may take a minute)…',3);w=await Tesseract.createWorker('eng',1);
+  const cv=document.createElement('canvas'),th=document.createElement('canvas');th.width=32;th.height=18;const tx=th.getContext('2d',{willReadFrequently:true});let prev=null;const found=[];
+  for(let i=0;i<times.length&&!cancelScan;i++){say(`Reading frame ${i+1} of ${times.length} · ${found.length} parcels found so far`,5+90*i/times.length);
+   const sk=evw(v,'seeked',10000);v.currentTime=Math.min(times[i],Math.max(0,v.duration-.05));await sk;
+   const sc=Math.min(1,1800/Math.max(v.videoWidth,v.videoHeight));cv.width=v.videoWidth*sc;cv.height=v.videoHeight*sc;cv.getContext('2d').drawImage(v,0,0,cv.width,cv.height);
+   tx.drawImage(v,0,0,32,18);const d=tx.getImageData(0,0,32,18).data,g=[];for(let k=0;k<d.length;k+=4)g.push((d[k]+d[k+1]+d[k+2])/3);
+   if(prev&&g.reduce((a,x,k)=>a+Math.abs(x-prev[k]),0)/g.length<3)continue;prev=g;
+   const{data}=await w.recognize(cv),lines=(data.lines||data.text.split('\n').map(t=>({text:t,confidence:60}))).filter(l=>l.confidence>=30).map(l=>l.text.replace(/\s+/g,' ').trim()).filter(t=>/[A-Za-z0-9]{3}/.test(t));
+   ocrParcels(lines).forEach(p=>mergeP(found,p))}
+  await w.terminate();end();
+  if(cancelScan)return say('Scan cancelled.',0);
+  if(!found.length)return say('No parcels detected. Try 0.5 s, a steadier video, or larger text on screen.',0);
+  const txt=found.map(p=>[p.name,p.phone,p.addr,p.trk].filter(Boolean).join(', ')).join('\n');
+  $('#ta').value=($('#ta').value?$('#ta').value+'\n':'')+txt;say(`Done: ${found.length} parcels detected. Check the list below, fix anything wrong, then press “Add parcels”. Repeated sightings of the same parcel were merged.`,100)
+ }catch(e){end();try{await w?.terminate()}catch{}say('Something went wrong while reading the video. Try a shorter MP4.',0)}}
+theme();render();
+</script></body></html>
